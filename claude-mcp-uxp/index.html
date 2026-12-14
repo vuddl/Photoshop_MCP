@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<style>
+  /* UXP supports a CSS subset: flexbox only (no grid, no gap), host theme via --uxp-host-* vars. */
+  body { margin: 0; padding: 10px; color: var(--uxp-host-text-color); font-size: 12px; display: flex; flex-direction: column; height: 100%; }
+  .card { border: 1px solid var(--uxp-host-border-color); border-radius: 6px; padding: 10px; margin-bottom: 10px; }
+  .status { display: flex; flex-direction: row; align-items: flex-start; }
+  .dot { width: 10px; height: 10px; border-radius: 5px; background-color: #d9a441; margin: 4px 10px 0 0; flex-shrink: 0; }
+  .dot.ok { background-color: #4caf7a; }
+  .dot.busy { background-color: #2d8ceb; }
+  .title { font-size: 13px; font-weight: bold; }
+  .sub { color: var(--uxp-host-text-color-secondary); font-size: 11px; }
+  .head { display: flex; flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  h2 { margin: 0; font-size: 11px; font-weight: bold; color: var(--uxp-host-text-color-secondary); }
+  .grow { flex: 1; overflow: auto; margin-bottom: 0; }
+  .item { display: flex; flex-direction: row; padding: 5px 0; border-top: 1px solid var(--uxp-host-border-color); }
+  .item .b { width: 8px; height: 8px; border-radius: 4px; margin: 4px 8px 0 0; flex-shrink: 0; background-color: #4caf7a; }
+  .item.err .b { background-color: #e06666; } .item.run .b { background-color: #d9a441; }
+  .item .txt { flex: 1; overflow: hidden; }
+  .code { font-family: Consolas, monospace; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res { color: var(--uxp-host-text-color-secondary); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item.err .res { color: #e06666; }
+  .empty { color: var(--uxp-host-text-color-secondary); padding: 6px 0; }
+</style>
+</head>
+<body>
+  <div class="card status">
+    <div id="dot" class="dot"></div>
+    <div>
+      <div id="state" class="title">Đang chờ Claude…</div>
+      <div id="hint" class="sub">Mở Claude đã cài server "photoshop", panel sẽ tự kết nối.</div>
+    </div>
+  </div>
+
+  <div class="card grow">
+    <div class="head"><h2>HOẠT ĐỘNG</h2><sp-action-button id="btnClear" quiet size="s">Xoá</sp-action-button></div>
+    <div id="log"><div class="empty">Chưa có lệnh nào.</div></div>
+  </div>
+
+<script>
+const PORT = 8765, MAX_LOG = 50;
+const ps = require("photoshop"), uxp = require("uxp");
+const batchPlay = ps.action.batchPlay;
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const $ = (id) => document.getElementById(id);
+
+let connected = false, running = 0;
+function setState() {
+  $("dot").className = "dot" + (running ? " busy" : connected ? " ok" : "");
+  $("state").textContent = connected ? (running ? "Claude đang thao tác…" : "Đã kết nối Claude") : "Đang chờ Claude…";
+  $("hint").textContent = connected ? "ws://127.0.0.1:" + PORT + " · UXP" : 'Mở Claude đã cài server "photoshop", panel sẽ tự kết nối.';
+}
+
+function show(out) {
+  if (out === undefined) return "undefined";
+  if (typeof out === "string") return out;
+  try { return JSON.stringify(out); } catch (e) { return String(out); }
+}
+
+async function run(code) {
+  try {
+    const fn = new AsyncFunction("ps", "batchPlay", "uxp", code);
+    // executeAsModal is required for anything that changes the document.
+    return show(await ps.core.executeAsModal(() => fn(ps, batchPlay, uxp), { commandName: "Claude MCP" }));
+  } catch (e) {
+    return "ERROR: " + ((e && e.message) || e);
+  }
+}
+
+function connect() {
+  const ws = new WebSocket("ws://127.0.0.1:" + PORT);
+  ws.onopen = () => { ws.send(JSON.stringify({ hello: "uxp" })); connected = true; setState(); };
+  ws.onclose = () => { connected = false; setState(); setTimeout(connect, 2000); };
+  ws.onerror = () => {};  // onclose follows and retries
+  ws.onmessage = async (ev) => {
+    const m = JSON.parse(ev.data), item = addLog(m.code), t0 = Date.now();
+    running++; setState();
+    const res = await run(m.code);
+    running--; setState();
+    finishLog(item, res, Date.now() - t0);
+    if (ws.readyState === 1) ws.send(JSON.stringify({ id: m.id, result: res }));
+  };
+}
+
+function addLog(code) {
+  const log = $("log"), empty = log.querySelector(".empty");
+  if (empty) log.removeChild(empty);
+  const item = document.createElement("div");
+  item.className = "item run";
+  item.innerHTML = '<div class="b"></div><div class="txt"><div class="code"></div><div class="res"></div></div>';
+  item.querySelector(".code").textContent = new Date().toLocaleTimeString() + "  " + code.trim().split("\n")[0];
+  item.querySelector(".res").textContent = "đang chạy…";
+  log.insertBefore(item, log.firstChild);
+  while (log.children.length > MAX_LOG) log.removeChild(log.lastChild);
+  return item;
+}
+function finishLog(item, res, ms) {
+  item.className = "item" + (res.indexOf("ERROR") === 0 ? " err" : "");
+  item.querySelector(".res").textContent = (ms / 1000).toFixed(1) + "s · " + res;
+}
+$("btnClear").addEventListener("click", () => { $("log").innerHTML = '<div class="empty">Chưa có lệnh nào.</div>'; });
+
+setState();
+connect();
+</script>
+</body>
+</html>

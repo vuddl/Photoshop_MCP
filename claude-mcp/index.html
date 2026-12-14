@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Claude MCP</title>
+<style>
+  :root { --bg: #323232; --fg: #d6d6d6; --muted: #8f8f8f; --card: rgba(255,255,255,.05); --line: rgba(255,255,255,.08);
+          --ok: #4caf7a; --wait: #d9a441; --err: #e06666; --accent: #2d8ceb; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--fg); font: 12px/1.45 "Segoe UI", system-ui, sans-serif;
+         display: flex; flex-direction: column; gap: 10px; padding: 10px; }
+  h2 { margin: 0 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+  .status { display: flex; gap: 10px; align-items: flex-start; }
+  .dot { width: 10px; height: 10px; margin-top: 4px; border-radius: 50%; background: var(--wait); flex: none; box-shadow: 0 0 0 3px rgba(217,164,65,.2); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(76,175,122,.2); }
+  .dot.busy { animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .title { font-size: 13px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 11px; word-break: break-all; }
+  .row { display: flex; gap: 6px; }
+  button { flex: 1; background: rgba(255,255,255,.08); color: var(--fg); border: 1px solid var(--line); border-radius: 4px;
+           padding: 6px 8px; font: inherit; cursor: pointer; }
+  button:hover { background: rgba(255,255,255,.14); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button.link { flex: none; background: none; border: none; color: var(--muted); padding: 0 2px; }
+  button.primary { flex: none; background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: #4a9df0; }
+  button:disabled { opacity: .5; cursor: default; }
+  summary { cursor: pointer; outline: none; }
+  summary h2 { display: inline; margin: 0; }
+  .field { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+  .field label { width: 44px; color: var(--muted); }
+  select { flex: 1; background: rgba(0,0,0,.25); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font: inherit; }
+  .center { align-items: center; }
+  .center .dot { margin-top: 0; }
+  .grow { flex: 1; }
+  .manual { margin-top: 8px; color: var(--muted); font-size: 11px; }
+  .manual pre { margin: 6px 0 0; padding: 6px; background: rgba(0,0,0,.25); border-radius: 4px; color: var(--fg);
+                font: 10px Consolas, monospace; white-space: pre-wrap; word-break: break-all; user-select: text; }
+  #msg { margin-top: 6px; font-size: 11px; min-height: 1em; white-space: pre-wrap; user-select: text; }
+  #msg.err { color: var(--err); } #msg.ok { color: var(--ok); }
+  .logwrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .loghead { display: flex; justify-content: space-between; align-items: center; }
+  #log { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; }
+  #log li { padding: 6px 2px; border-top: 1px solid var(--line); display: grid; grid-template-columns: 8px 1fr auto; gap: 2px 8px; }
+  #log li .b { width: 8px; height: 8px; border-radius: 50%; margin-top: 4px; background: var(--ok); }
+  #log li.err .b { background: var(--err); } #log li.run .b { background: var(--wait); }
+  #log code { font: 11px Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #log .t { color: var(--muted); font-size: 10px; }
+  #log .r { grid-column: 2 / 4; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #log li.err .r { color: var(--err); }
+  #log li.empty { display: block; color: var(--muted); padding: 8px 2px; border-top: none; }
+</style>
+</head>
+<body>
+  <section class="card status" aria-live="polite">
+    <span id="dot" class="dot" aria-hidden="true"></span>
+    <div>
+      <div id="state" class="title">Đang chờ Claude…</div>
+      <div id="hint" class="sub">Mở Claude đã cài server "photoshop", panel sẽ tự kết nối.</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <details open>
+      <summary><h2>Cài cho từng client</h2></summary>
+      <div class="field">
+        <label for="client">Client</label>
+        <select id="client">
+          <option value="code">Claude Code</option>
+          <option value="desktop">Claude Desktop</option>
+          <option value="codex">Codex</option>
+        </select>
+      </div>
+      <div class="row center">
+        <span id="cdot" class="dot" aria-hidden="true"></span>
+        <span id="cstate" class="grow">…</span>
+        <button id="btnConfigure" class="primary" type="button">Cấu hình</button>
+      </div>
+      <details class="manual">
+        <summary>Cấu hình thủ công</summary>
+        <pre id="manual"></pre>
+      </details>
+      <div id="msg" role="status"></div>
+    </details>
+  </section>
+
+  <section class="card logwrap">
+    <div class="loghead"><h2>Hoạt động</h2><button id="btnClear" class="link" type="button">Xoá</button></div>
+    <ul id="log"><li class="empty">Chưa có lệnh nào.</li></ul>
+  </section>
+
+<script>
+var PORT = 8765, MAX_LOG = 50;
+var cep = window.__adobe_cep__;
+var fs = require("fs"), path = require("path"), cp = require("child_process");
+var $ = function (id) { return document.getElementById(id); };
+
+// Match Photoshop's panel colour (Preferences > Interface > colour theme).
+try {
+  var c = JSON.parse(cep.getHostEnvironment()).appSkinInfo.panelBackgroundColor.color;
+  document.documentElement.style.setProperty("--bg", "rgb(" + Math.round(c.red) + "," + Math.round(c.green) + "," + Math.round(c.blue) + ")");
+  if (c.red > 150) document.documentElement.style.setProperty("--fg", "#222");
+} catch (e) {}
+
+// ---- paths --------------------------------------------------------------
+var extDir = decodeURI(cep.getSystemPath("extension")).replace(/^file:\/{2,3}/, "");
+var serverPy = path.normalize(path.join(extDir, "server", "photoshop_mcp.py"));
+var uvExe = path.join(process.env.USERPROFILE || "", ".local", "bin", "uv.exe");
+if (!fs.existsSync(uvExe)) uvExe = "uv";
+
+// ---- bridge -------------------------------------------------------------
+var running = 0;
+function setState(connected) {
+  $("dot").className = "dot" + (connected ? " ok" : "") + (running ? " busy" : "");
+  $("state").textContent = connected ? (running ? "Claude đang thao tác…" : "Đã kết nối Claude") : "Đang chờ Claude…";
+  $("hint").textContent = connected ? "ws://127.0.0.1:" + PORT : 'Mở Claude đã cài server "photoshop", panel sẽ tự kết nối.';
+}
+
+var connected = false;
+function connect() {
+  var ws = new WebSocket("ws://127.0.0.1:" + PORT);
+  ws.onopen = function () { connected = true; setState(true); };
+  ws.onclose = function () { connected = false; setState(false); setTimeout(connect, 2000); };
+  ws.onmessage = function (ev) {
+    var m = JSON.parse(ev.data), li = addLog(m.code), t0 = Date.now();
+    running++; setState(true);
+    // Wrapped so errors come back as text instead of the generic "EvalScript error."
+    var jsx = '(function(){try{return String(eval(' + JSON.stringify(m.code) + '))}catch(e){return "ERROR: "+e+(e.line?" (line "+e.line+")":"")}})()';
+    cep.evalScript(jsx, function (res) {
+      running--; setState(connected);
+      finishLog(li, res, Date.now() - t0);
+      if (ws.readyState === 1) ws.send(JSON.stringify({ id: m.id, result: res }));
+    });
+  };
+}
+
+// ---- activity log -------------------------------------------------------
+function addLog(code) {
+  var log = $("log"), empty = log.querySelector(".empty");
+  if (empty) empty.remove();
+  var li = document.createElement("li"), first = code.replace(/^\s+/, "").split("\n")[0];
+  li.className = "run";
+  li.innerHTML = '<span class="b"></span><code></code><span class="t"></span><span class="r">đang chạy…</span>';
+  li.querySelector("code").textContent = first;
+  li.querySelector("code").title = code;
+  li.querySelector(".t").textContent = new Date().toLocaleTimeString();
+  log.insertBefore(li, log.firstChild);
+  while (log.children.length > MAX_LOG) log.removeChild(log.lastChild);
+  return li;
+}
+function finishLog(li, res, ms) {
+  var bad = !res || res.indexOf("ERROR") === 0 || res === "EvalScript error.";
+  li.className = bad ? "err" : "";
+  li.querySelector(".r").textContent = (ms / 1000).toFixed(1) + "s · " + res;
+  li.querySelector(".r").title = res;
+}
+$("btnClear").onclick = function () { $("log").innerHTML = '<li class="empty">Chưa có lệnh nào.</li>'; };
+
+// ---- per-client setup -----------------------------------------------------
+var HOME = process.env.USERPROFILE || "";
+var desktopDir = path.join(process.env.APPDATA || "", "Claude"), desktopFile = path.join(desktopDir, "claude_desktop_config.json");
+var codexFile = path.join(HOME, ".codex", "config.toml");
+var serverArgs = '"' + uvExe + '" run --script "' + serverPy + '"';
+var codexToml = "[mcp_servers.photoshop]\ncommand = '" + uvExe + "'\nargs = ['run', '--script', '" + serverPy + "']\n";
+
+function say(text, ok) { $("msg").textContent = text; $("msg").className = ok ? "ok" : "err"; }
+function readText(f) { try { return fs.readFileSync(f, "utf8"); } catch (e) { return ""; } }
+function readJson(f) { try { return JSON.parse(readText(f)); } catch (e) { return null; } }
+function hasServer(cfg) { return !!(cfg && cfg.mcpServers && cfg.mcpServers.photoshop); }
+function run(cmd, done) { cp.exec(cmd, { windowsHide: true }, function (err, out, errOut) { done(err, (out || "") + (errOut || "")); }); }
+
+var clients = {
+  code: {
+    configured: function () { return hasServer(readJson(path.join(HOME, ".claude.json"))); },
+    manual: "claude mcp add photoshop -s user -- " + serverArgs,
+    configure: function (done) {
+      run("claude mcp remove photoshop -s user", function () {  // absent on first setup: ignore
+        run(clients.code.manual, function (err, text) {
+          done(err ? "Không chạy được lệnh claude: " + (text || err.message).split("\n")[0] + "\nChạy tay lệnh trong mục Cấu hình thủ công." : null,
+               "Đã cấu hình Claude Code. Mở phiên Claude Code mới để dùng.");
+        });
+      });
+    }
+  },
+  desktop: {
+    configured: function () { return hasServer(readJson(desktopFile)); },
+    manual: JSON.stringify({ mcpServers: { photoshop: { command: uvExe, args: ["run", "--script", serverPy] } } }, null, 2) +
+            "\n\n→ " + desktopFile,
+    configure: function (done) {
+      if (!fs.existsSync(desktopDir)) return done("Không thấy Claude Desktop (" + desktopDir + ").");
+      var raw = readText(desktopFile), cfg = {};
+      if (raw.trim()) {
+        try { cfg = JSON.parse(raw); } catch (e) { return done("File cấu hình bị lỗi JSON, không ghi đè: " + desktopFile); }
+      }
+      cfg.mcpServers = cfg.mcpServers || {};
+      cfg.mcpServers.photoshop = { command: uvExe, args: ["run", "--script", serverPy] };
+      try { fs.writeFileSync(desktopFile, JSON.stringify(cfg, null, 2)); } catch (e) { return done("Không ghi được " + desktopFile + ": " + e.message); }
+      done(null, "Đã cấu hình Claude Desktop. Khởi động lại Claude Desktop để dùng.");
+    }
+  },
+  codex: {
+    configured: function () { return readText(codexFile).indexOf("[mcp_servers.photoshop]") >= 0; },
+    manual: codexToml + "\n→ " + codexFile,
+    configure: function (done) {
+      run("codex mcp add photoshop -- " + serverArgs, function (err) {
+        if (!err) return done(null, "Đã cấu hình Codex. Mở phiên Codex mới để dùng.");
+        // No codex on PATH (e.g. only the IDE extension): write config.toml directly.
+        if (!fs.existsSync(path.dirname(codexFile))) return done("Không thấy Codex (" + path.dirname(codexFile) + ").");
+        if (clients.codex.configured()) return done(null, "Codex đã có server \"photoshop\".");
+        try { fs.appendFileSync(codexFile, "\n" + codexToml); } catch (e) { return done("Không ghi được " + codexFile + ": " + e.message); }
+        done(null, "Đã cấu hình Codex (" + codexFile + "). Mở phiên Codex mới để dùng.");
+      });
+    }
+  }
+};
+
+function refresh() {
+  var c = clients[$("client").value], ok = c.configured();
+  $("cdot").className = "dot" + (ok ? " ok" : "");
+  $("cstate").textContent = ok ? "Đã cấu hình" : "Chưa cấu hình";
+  $("manual").textContent = c.manual;
+}
+function remember(v) { try { return v ? localStorage.setItem("client", v) : localStorage.getItem("client"); } catch (e) {} }
+$("client").value = remember() || "code";
+$("client").onchange = function () { remember($("client").value); say("", true); refresh(); };
+$("btnConfigure").onclick = function () {
+  var btn = $("btnConfigure");
+  btn.disabled = true; say("Đang cấu hình…", true);
+  clients[$("client").value].configure(function (err, okText) {
+    btn.disabled = false;
+    err ? say(err, false) : say(okText, true);
+    refresh();
+  });
+};
+refresh();
+
+setState(false);
+connect();
+</script>
+</body>
+</html>

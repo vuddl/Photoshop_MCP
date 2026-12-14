@@ -1,0 +1,3 @@
+*.zip
+*.ccx
+__pycache__/
