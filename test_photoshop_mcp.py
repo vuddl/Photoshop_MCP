@@ -20,7 +20,7 @@ async def fake_panel(origin=None, kind=None):
         async for msg in ws:
             m = json.loads(msg)
             if "agents" in m:
-                agents.append(m["agents"])
+                agents.append([a["name"] for a in m["agents"]])
                 continue
             seen.append(m.get("client"))
             await ws.send(json.dumps({"id": m["id"], "result": f"{kind or 'cep'}:" + m["code"]}))
@@ -53,7 +53,7 @@ async def main():
     # another copy staying connected shows up in the panel list, and leaves it on exit
     async with connect(f"ws://127.0.0.1:{p.PORT}/agent") as link:
         assert await link.recv() == "ready"
-        await link.send("Codex")
+        await link.send(json.dumps({"name": "Codex", "pid": 1, "since": "12:00"}))
         await asyncio.sleep(0.3)
         assert agents[-1] == ["AI", "Codex"], agents
     await asyncio.sleep(0.3)

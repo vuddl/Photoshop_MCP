@@ -4,7 +4,7 @@
 # ///
 """Local MCP server for Photoshop.
 
-Commands go through the "Claude MCP" panel inside Photoshop (WebSocket bridge, shown live
+Commands go through the "Photoshop MCP" panel inside Photoshop (WebSocket bridge, shown live
 in the panel). If the panel is not open, they fall back to Photoshop's COM API.
 Several agents (Claude Code, Claude Desktop, Codex, ...) each start their own copy of this
 server; the first one owns the port and the others relay their calls through it, so every
@@ -12,12 +12,17 @@ agent shows up in the same panel, which also lists the connected agents.
 The port is 8765 unless the panel saved another one in ~/.photoshop_mcp_port.
 """
 import asyncio
+import inspect
 import itertools
 import json
 import os
+import re
 import tempfile
+import time
+from typing import Annotated
 
 import pythoncom
+from pydantic import Field
 import win32com.client
 from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp_types import NotificationParams
@@ -34,7 +39,8 @@ _ids = itertools.count(1)
 _server = None  # the WebSocket server, when this copy owns the port
 _bound = 0  # the port _server listens on
 _me = "AI"  # this copy's agent, known once its client initializes
-_agents: dict[object, str] = {}  # owner only: websocket of another copy -> its agent
+_agents: dict[object, dict] = {}  # owner only: websocket of another copy -> its _info()
+_since = time.strftime("%H:%M")
 
 
 def _port() -> int:
@@ -46,9 +52,15 @@ def _port() -> int:
         return PORT
 
 
+def _info() -> dict:
+    """How this copy shows up in the panel's agent list."""
+    return {"name": _me, "pid": os.getpid(), "since": _since}
+
+
 async def _broadcast():
-    """Tell the open panels which agents are connected."""
-    msg = json.dumps({"agents": sorted([_me, *_agents.values()])})
+    """Tell the open panels which agents are connected (the first one holds the port)."""
+    others = sorted(_agents.values(), key=lambda a: a.get("since", ""))
+    msg = json.dumps({"agents": [{**_info(), "port": _bound}, *others]})
     for ws in list(_panels.values()):
         try:
             await ws.send(msg)
@@ -64,13 +76,18 @@ async def _panel_handler(ws):
     if ws.request.path == "/relay":  # another copy of this server forwarding one call
         await ws.send("ready")
         m = json.loads(await ws.recv())
-        await ws.send(await _exec(m["kind"], m["code"], m.get("client") or "AI"))
+        await ws.send(await _exec(m["kind"], m["code"], m.get("client") or "AI", m.get("tool")))
         return
     if ws.request.path == "/agent":  # another copy staying connected so the panel lists it
         await ws.send("ready")
         try:
-            async for name in ws:
-                _agents[ws] = str(name)[:40]
+            async for msg in ws:
+                try:
+                    a = json.loads(msg)
+                    a = {"name": str(a["name"])[:40], "pid": int(a.get("pid", 0)), "since": str(a.get("since", ""))[:5]}
+                except Exception:  # an older copy sends just its name
+                    a = {"name": str(msg)[:40]}
+                _agents[ws] = a
                 await _broadcast()
         except ConnectionClosed:
             pass
@@ -101,12 +118,12 @@ async def _panel_handler(ws):
             del _panels[kind]
 
 
-async def _send(ws, code: str, client: str) -> str:
+async def _send(ws, code: str, client: str, tool: str | None = None) -> str:
     i = next(_ids)
     fut = asyncio.get_running_loop().create_future()
     _pending[i] = fut
     try:
-        await ws.send(json.dumps({"id": i, "code": code, "client": client}))
+        await ws.send(json.dumps({"id": i, "code": code, "client": client, "tool": tool}))
         return await asyncio.wait_for(fut, 300)
     except Exception as e:  # panel closed mid-call or timed out
         return f"ERROR: panel: {e!r}"
@@ -122,7 +139,7 @@ def _com(code: str) -> str:
         return f"ERROR: {e}"
 
 
-async def _relay(kind: str, code: str, client: str) -> str | None:
+async def _relay(kind: str, code: str, client: str, tool: str | None = None) -> str | None:
     """Hand the call to the copy that owns the port. None if there is no such copy."""
     try:
         ws = await connect(f"ws://127.0.0.1:{_port()}/relay", open_timeout=3, max_size=None)
@@ -132,35 +149,45 @@ async def _relay(kind: str, code: str, client: str) -> str | None:
         if not await _ready(ws):
             return None
         try:
-            await ws.send(json.dumps({"kind": kind, "code": code, "client": client}))
+            await ws.send(json.dumps({"kind": kind, "code": code, "client": client, "tool": tool}))
             return str(await asyncio.wait_for(ws.recv(), 310))
         except Exception as e:  # sent already: never re-run it here, it may have run
             return f"ERROR: relay: {e!r}"
 
 
-async def _exec(kind: str, code: str, client: str) -> str:
+async def _exec(kind: str, code: str, client: str, tool: str | None = None) -> str:
+    """tool: label the panel log shows (tool name and args); None shows the code."""
     if _server is None:
-        res = await _relay(kind, code, client)
+        res = await _relay(kind, code, client, tool)
         if res is not None:
             return res
     ws = _panels.get(kind)
     if ws is not None:
-        return await _send(ws, code, client)
+        return await _send(ws, code, client, tool)
     if kind == "cep":
         return await asyncio.to_thread(_com, code)
-    return "ERROR: the UXP panel is not open (Plugins > Claude MCP, Photoshop 2023+). Use run_jsx instead."
+    return "ERROR: the UXP panel is not open (Plugins > Photoshop MCP, Photoshop 2023+). Use run_jsx instead."
 
 
 def _client(ctx: Context) -> str:
+    global _me
     try:
         n = ctx.session.client_params.client_info.name.lower()
     except Exception:
         return "AI"
     if "codex" in n:
-        return "Codex"
-    if "claude-code" in n or n == "claude code":
-        return "Claude Code"
-    return "Claude" if "claude" in n else n
+        n = "Codex"
+    elif "claude-code" in n or n == "claude code":
+        n = "Claude Code"
+    elif "claude" in n:
+        n = "Claude"
+    # The 2026 protocol has no initialized notification, so learn the name from the calls;
+    # _hold_port tells the owner within 2 s, and the owner tells its panels now.
+    if n != _me:
+        _me = n
+        if _server is not None:
+            asyncio.get_running_loop().create_task(_broadcast())
+    return n
 
 
 @mcp.tool()
@@ -168,17 +195,17 @@ async def run_jsx(code: str, ctx: Context) -> str:
     """Run ExtendScript (Photoshop JavaScript, ES3: no let/const/arrow/JSON in old versions)
     inside Photoshop. Returns the value of the last expression as a string.
     Example: 'app.activeDocument.name + " " + app.activeDocument.width'."""
-    return await _exec("cep", code, _client(ctx))
+    return await _exec("cep", code, _client(ctx), "run_jsx")
 
 
 @mcp.tool()
 async def run_uxp(code: str, ctx: Context) -> str:
     """Run modern JavaScript in the Photoshop UXP API (needs Photoshop 2023+ with the
-    "Claude MCP" UXP panel open). The code is the body of an async function run inside
+    "Photoshop MCP" UXP panel open). The code is the body of an async function run inside
     executeAsModal, with `ps` = require("photoshop"), `batchPlay` and `uxp` in scope.
     Use `return` for the result; objects come back as JSON.
     Example: 'return ps.app.activeDocument.layers.map(l => l.name)'."""
-    return await _exec("uxp", code, _client(ctx))
+    return await _exec("uxp", code, _client(ctx), "run_uxp")
 
 
 @mcp.tool()
@@ -193,11 +220,77 @@ async def preview(ctx: Context, max_size: int = 1024) -> Image | str:
     d.close(SaveOptions.DONOTSAVECHANGES);
     "ok";
     """
-    res = await _exec("cep", jsx, _client(ctx))
+    res = await _exec("cep", jsx, _client(ctx), "preview")
     if res != "ok":
         return res
     with open(path, "rb") as f:
         return Image(data=f.read(), format="png")
+
+
+JSX_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "jsx")
+_TYPES = {"string": str, "number": float, "integer": int, "boolean": bool, "array": list, "object": dict}
+_DOC = re.compile(r"/\*\*(.*?)\*/\s*function\s+(\w+)\s*\(", re.S)
+
+
+def _parse_jsx(text: str) -> list[dict]:
+    """Tools declared in a library file: a /** @tool ... */ block right above each function."""
+    tools = []
+    for block, fn in _DOC.findall(text):
+        lines = [re.sub(r"^\s*\*\s?", "", l).rstrip() for l in block.strip().splitlines()]
+        if not any(l.startswith("@tool") for l in lines):
+            continue
+        t = {"fn": fn, "name": fn, "desc": [], "params": [], "history": None}
+        tag = None
+        for l in lines:
+            m = re.match(r"@(\w+)\s*(.*)", l)
+            if m:
+                tag, rest = m.group(1), m.group(2)
+                if tag == "tool":
+                    t["name"] = rest.strip() or fn
+                elif tag == "desc":
+                    t["desc"].append(rest)
+                elif tag == "history":
+                    t["history"] = rest.strip()
+                elif tag == "param":
+                    name, typ, *d = rest.split(None, 2) + [""]
+                    t["params"].append((name, typ.rstrip("?"), typ.endswith("?"), d[0]))
+            elif tag == "desc":
+                t["desc"].append(l)
+        tools.append(t)
+    return tools
+
+
+def _make_tool(path: str, t: dict):
+    async def fn(ctx: Context, **kw):
+        args = {k: v for k, v in kw.items() if v is not None}
+        with open(os.path.join(JSX_DIR, "common.jsx"), encoding="utf-8") as f:
+            common = f.read()
+        with open(path, encoding="utf-8") as f:  # read per call: edits apply without a restart
+            lib = f.read()
+        call = f"__mcp_call({t['fn']}, {json.dumps(args)}, {json.dumps(t['history'])});"
+        label = t["name"] + (" " + json.dumps(args, ensure_ascii=False) if args else "")
+        return await _exec("cep", f"{common}\n{lib}\n{call}", _client(ctx), label)
+
+    params = [inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context)]
+    for name, typ, optional, desc in t["params"]:
+        ann = Annotated[_TYPES.get(typ, str) | None if optional else _TYPES.get(typ, str), Field(description=desc)]
+        params.append(inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, annotation=ann,
+                                        default=None if optional else inspect.Parameter.empty))
+    fn.__signature__ = inspect.Signature(params, return_annotation=str)
+    fn.__name__ = t["name"]
+    mcp.add_tool(fn, name=t["name"], description="\n".join(t["desc"]).strip())
+
+
+def _load_library():
+    for name in sorted(os.listdir(JSX_DIR)) if os.path.isdir(JSX_DIR) else []:
+        if name.endswith(".jsx") and name != "common.jsx":
+            path = os.path.join(JSX_DIR, name)
+            with open(path, encoding="utf-8") as f:
+                for t in _parse_jsx(f.read()):
+                    _make_tool(path, t)
+
+
+_load_library()
 
 
 async def _ready(ws) -> bool:
@@ -238,18 +331,15 @@ async def _hold_port():
                         await link.close()
                         link, skip_until = None, loop.time() + 60  # old owner: retry later
                 if link and sent != _me:
-                    await link.send(_me)
+                    await link.send(json.dumps(_info()))
                     sent = _me
             except Exception:  # owner gone or port changing: retry next round
                 link = None
         await asyncio.sleep(2)
 
 
-async def _on_initialized(ctx, _params):
-    global _me
-    _me = _client(ctx)
-    if _server is not None:
-        await _broadcast()
+async def _on_initialized(ctx, _params):  # older protocol: name known before any call
+    _client(ctx)
 
 
 mcp._lowlevel_server.add_notification_handler("notifications/initialized", NotificationParams, _on_initialized)

@@ -1,4 +1,4 @@
-# Read-only diagnostics for the Claude MCP panel.
+# Read-only diagnostics for the Photoshop MCP panel.
 "--- Photoshop process"
 Get-Process Photoshop -ErrorAction SilentlyContinue | Select-Object StartTime, Path | Format-List
 "--- installed at"

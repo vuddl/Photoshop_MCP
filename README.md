@@ -9,8 +9,8 @@ Cần [uv](https://docs.astral.sh/uv/) (`powershell -ExecutionPolicy Bypass -c "
 1. Tải repo, bấm đúp **`Cai dat.bat`**.
 2. Khởi động lại Photoshop và Claude / Codex.
 3. Mở panel:
-   - Photoshop 2021 – 2023.2: **Window > Extensions (legacy) > Claude MCP** (CEP)
-   - Photoshop 23.3+: **Plugins > Claude MCP** (UXP)
+   - Photoshop 2021 – 2023.2: **Window > Extensions (legacy) > Photoshop MCP** (CEP)
+   - Photoshop 23.3+: **Plugins > Photoshop MCP** (UXP)
 
 Bộ cài luôn cài panel CEP + server, cài thêm panel UXP nếu có Photoshop 23.3+, và đăng ký server `photoshop` cho Claude Desktop, Claude Code, Codex (client nào có trên máy). Trong panel CEP có thể cấu hình lại từng client.
 

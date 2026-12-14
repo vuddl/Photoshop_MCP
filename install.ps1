@@ -1,6 +1,6 @@
-# Claude MCP for Photoshop - one installer for every Photoshop version (current user only).
+# Photoshop MCP for Photoshop - one installer for every Photoshop version (current user only).
 #   - CEP panel + MCP server: always (works in Photoshop 2021+, Window > Extensions (legacy))
-#   - UXP panel: also, when Photoshop 23.3+ is installed (Plugins > Claude MCP)
+#   - UXP panel: also, when Photoshop 23.3+ is installed (Plugins > Photoshop MCP)
 #   - registers the "photoshop" MCP server in Claude Desktop, Claude Code and Codex
 $ErrorActionPreference = "Stop"
 function Write-Step($t) { Write-Host "`n== $t" -ForegroundColor Cyan }
@@ -43,7 +43,7 @@ if (-not $ps) {
         & $upia /install $ccx
         $ok = $LASTEXITCODE -eq 0
     }
-    if ($ok) { Write-Host "UXP plugin installed. Restart Photoshop, then Plugins > Claude MCP." }
+    if ($ok) { Write-Host "UXP plugin installed. Restart Photoshop, then Plugins > Photoshop MCP." }
     else {
         Write-Host "Could not install the UXP plugin automatically (needs Creative Cloud; unsigned plugins may be refused)." -ForegroundColor Yellow
         Write-Host "Load it with UXP Developer Tool: Add Plugin > $uxpDir\manifest.json > Load."
@@ -101,4 +101,4 @@ if (Get-Command codex -ErrorAction SilentlyContinue) {
 } else { Write-Host "Codex not found: skipped." }
 
 Write-Step "Done"
-Write-Host "Restart Photoshop. Photoshop 2021-2023.2: Window > Extensions (legacy) > Claude MCP. Photoshop 23.3+: Plugins > Claude MCP."
+Write-Host "Restart Photoshop. Photoshop 2021-2023.2: Window > Extensions (legacy) > Photoshop MCP. Photoshop 23.3+: Plugins > Photoshop MCP."

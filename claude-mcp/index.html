@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
 <meta charset="utf-8">
-<title>Claude MCP</title>
+<title>Photoshop MCP</title>
 <style>
   :root { --bg: #323232; --fg: #d6d6d6; --muted: #8f8f8f; --card: rgba(255,255,255,.05); --line: rgba(255,255,255,.08);
           --ok: #4caf7a; --wait: #d9a441; --err: #e06666; --accent: #2d8ceb; }
@@ -33,11 +33,15 @@
   .field { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
   .field label { width: 44px; color: var(--muted); }
   input { width: 70px; background: rgba(0,0,0,.25); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font: inherit; }
-  #agents { margin-top: 4px; color: var(--fg); font-size: 11px; }
+  #agents { margin-top: 6px; color: var(--fg); font-size: 11px; }
+  #agents .agent { display: flex; gap: 6px; align-items: baseline; padding: 1px 0; }
+  #agents .agent b { font-weight: 600; min-width: 80px; }
+  #agents .agent span { color: var(--muted); font-size: 10px; }
   select { flex: 1; background: rgba(0,0,0,.25); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font: inherit; }
   .center { align-items: center; }
   .center .dot { margin-top: 0; }
   .grow { flex: 1; }
+  .sep { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
   .manual { margin-top: 8px; color: var(--muted); font-size: 11px; }
   .manual pre { margin: 6px 0 0; padding: 6px; background: rgba(0,0,0,.25); border-radius: 4px; color: var(--fg);
                 font: 10px Consolas, monospace; white-space: pre-wrap; word-break: break-all; user-select: text; }
@@ -67,8 +71,8 @@
   </section>
 
   <section class="card">
-    <details open>
-      <summary><h2>Cài cho từng client</h2></summary>
+    <details id="setup">
+      <summary><h2>Cài đặt</h2></summary>
       <div class="field">
         <label for="client">Client</label>
         <select id="client">
@@ -76,12 +80,6 @@
           <option value="desktop">Claude Desktop</option>
           <option value="codex">Codex</option>
         </select>
-      </div>
-      <div class="field">
-        <label for="port">Cổng</label>
-        <input id="port" type="number" min="1024" max="65535">
-        <button id="btnFree" type="button" title="Tìm cổng chưa bị dùng, bắt đầu từ 8765">Tìm cổng trống</button>
-        <button id="btnPort" type="button">Lưu</button>
       </div>
       <div class="row center">
         <span id="cdot" class="dot" aria-hidden="true"></span>
@@ -92,6 +90,13 @@
         <summary>Cấu hình thủ công</summary>
         <pre id="manual"></pre>
       </details>
+      <div class="field sep">
+        <label for="port">Cổng</label>
+        <input id="port" type="number" min="1024" max="65535">
+        <button id="btnFree" type="button" title="Tìm cổng chưa bị dùng, bắt đầu từ 8765">Tìm cổng trống</button>
+        <button id="btnPort" type="button">Lưu</button>
+      </div>
+      <div class="sub">Cổng dùng chung cho mọi client. Chỉ đổi khi 8765 bị chương trình khác chiếm.</div>
       <div id="msg" role="status"></div>
     </details>
   </section>
@@ -104,6 +109,10 @@
 <script>
 var DEFAULT_PORT = 8765, MAX_LOG = 50;
 var cep = window.__adobe_cep__;
+// Photoshop unloads a hidden panel (another tab in its group) and reloads it when shown again,
+// dropping the bridge and the log; this asks it to keep the panel alive.
+try { cep.dispatchEvent({ type: "com.adobe.PhotoshopPersistent", scope: "APPLICATION", appId: "PHXS",
+                          extensionId: cep.getExtensionId(), data: "" }); } catch (e) {}
 var fs = require("fs"), path = require("path"), cp = require("child_process"), net = require("net"), os = require("os");
 // Shared with every copy of the server (they read it every 2 s).
 var portFile = path.join(os.homedir(), ".photoshop_mcp_port");
@@ -133,11 +142,29 @@ function setState(connected) {
 }
 
 var connected = false, sock = null;
+// One line per server copy: its client, process and start time; the first one holds the port.
 function showAgents(list) {
-  var n = {}, parts = [];
-  list.forEach(function (a) { n[a] = (n[a] || 0) + 1; });
-  for (var a in n) parts.push(a + (n[a] > 1 ? " ×" + n[a] : ""));
-  $("agents").textContent = parts.length ? "Agent đang kết nối: " + parts.join(" · ") : "";
+  var box = $("agents");
+  box.innerHTML = "";
+  if (!list.length) return;
+  var head = document.createElement("div");
+  head.className = "sub";
+  head.textContent = list.length + " agent đang kết nối";
+  box.appendChild(head);
+  list.forEach(function (a) {
+    if (typeof a === "string") {  // an older owner sends names only, and passes a newer copy's JSON through cut at 40 chars
+      var nm = /"name":\s*"([^"]*)"/.exec(a), pid = /"pid":\s*(\d+)/.exec(a);
+      a = nm ? { name: nm[1], pid: pid ? +pid[1] : 0 } : { name: a };
+    }
+    var row = document.createElement("div");
+    row.className = "agent";
+    var name = document.createElement("b"), meta = document.createElement("span");
+    name.textContent = a.name || "AI";
+    meta.textContent = [a.pid ? "PID " + a.pid : "", a.since ? "từ " + a.since : "", a.port ? "giữ cổng " + a.port : ""]
+      .filter(Boolean).join(" · ");
+    row.appendChild(name); row.appendChild(meta);
+    box.appendChild(row);
+  });
 }
 function connect() {
   var ws = new WebSocket("ws://127.0.0.1:" + PORT);
@@ -148,7 +175,7 @@ function connect() {
     var m = JSON.parse(ev.data), t0 = Date.now();
     if (m.agents) return showAgents(m.agents);
     who = m.client || "AI";
-    var li = addLog(m.code, who);
+    var li = addLog(m.code, who, m.tool);
     running++; setState(true);
     // Wrapped so errors come back as text instead of the generic "EvalScript error."
     var jsx = '(function(){try{return String(eval(' + JSON.stringify(m.code) + '))}catch(e){return "ERROR: "+e+(e.line?" (line "+e.line+")":"")}})()';
@@ -161,25 +188,43 @@ function connect() {
 }
 
 // ---- activity log -------------------------------------------------------
-function addLog(code, client) {
+// Each entry: {label, code, who, time, cls, result}; kept in localStorage so the history survives reopening the panel.
+var logItems = [];
+try { logItems = JSON.parse(localStorage.getItem("log") || "[]"); } catch (e) {}
+function saveLog() { try { localStorage.setItem("log", JSON.stringify(logItems.slice(0, MAX_LOG))); } catch (e) {} }
+function drawLog(e) {
   var log = $("log"), empty = log.querySelector(".empty");
   if (empty) empty.remove();
-  var li = document.createElement("li"), first = code.replace(/^\s+/, "").split("\n")[0];
-  li.className = "run";
-  li.innerHTML = '<span class="b"></span><code></code><span class="t"></span><span class="r">đang chạy…</span>';
-  li.querySelector("code").textContent = first;
-  li.querySelector("code").title = code;
-  li.querySelector(".t").textContent = client + " · " + new Date().toLocaleTimeString();
+  var li = document.createElement("li");
+  li.className = e.cls;
+  li.innerHTML = '<span class="b"></span><code></code><span class="t"></span><span class="r"></span>';
+  li.querySelector("code").textContent = e.label;
+  li.querySelector("code").title = e.code;
+  li.querySelector(".t").textContent = e.who + " · " + e.time;
+  li.querySelector(".r").textContent = e.result;
+  li.querySelector(".r").title = e.full || e.result;
   log.insertBefore(li, log.firstChild);
   while (log.children.length > MAX_LOG) log.removeChild(log.lastChild);
   return li;
 }
-function finishLog(li, res, ms) {
-  var bad = !res || res.indexOf("ERROR") === 0 || res === "EvalScript error.";
-  li.className = bad ? "err" : "";
-  li.querySelector(".r").textContent = (ms / 1000).toFixed(1) + "s · " + res;
-  li.querySelector(".r").title = res;
+function addLog(code, client, tool) {
+  var e = { label: tool && tool !== "run_jsx" && tool !== "run_uxp" ? tool : (tool ? tool + ": " : "") + code.replace(/^\s+/, "").split("\n")[0],
+            code: code.length > 2000 ? code.slice(-2000) : code, who: client, time: new Date().toLocaleTimeString(), cls: "run", result: "đang chạy…" };
+  logItems.unshift(e); saveLog();
+  var li = drawLog(e); li.entry = e;
+  return li;
 }
+function finishLog(li, res, ms) {
+  var bad = !res || res.indexOf("ERROR") === 0 || res === "EvalScript error.", short = res;
+  try { var o = JSON.parse(res); if (o && o.ok === false) bad = true; if (o && (o.summary || o.message)) short = o.summary || o.message; } catch (e) {}
+  var e = li.entry;
+  e.cls = bad ? "err" : ""; e.result = (ms / 1000).toFixed(1) + "s · " + short; e.full = res;
+  li.className = e.cls;
+  li.querySelector(".r").textContent = e.result;
+  li.querySelector(".r").title = res;
+  saveLog();
+}
+for (var i = logItems.length - 1; i >= 0; i--) { if (logItems[i].cls === "run") logItems[i].cls = "err", logItems[i].result = "panel đóng khi đang chạy"; drawLog(logItems[i]); }
 // ---- port ---------------------------------------------------------------
 $("port").value = PORT;
 function isFree(p, cb) {
@@ -206,7 +251,7 @@ $("btnPort").onclick = function () {
   say("Đã đổi sang cổng " + p + ". Các agent đang chạy sẽ tự chuyển theo.", true);
 };
 
-$("btnClear").onclick = function () { $("log").innerHTML = '<li class="empty">Chưa có lệnh nào.</li>'; };
+$("btnClear").onclick = function () { logItems = []; saveLog(); $("log").innerHTML = '<li class="empty">Chưa có lệnh nào.</li>'; };
 
 // ---- per-client setup -----------------------------------------------------
 var HOME = process.env.USERPROFILE || "";
@@ -271,6 +316,7 @@ function refresh() {
   $("cdot").className = "dot" + (ok ? " ok" : "");
   $("cstate").textContent = ok ? "Đã cấu hình" : "Chưa cấu hình";
   $("manual").textContent = c.manual;
+  if (!ok) $("setup").open = true;  // collapsed by default; opens when there is something to set up
 }
 function remember(v) { try { return v ? localStorage.setItem("client", v) : localStorage.getItem("client"); } catch (e) {} }
 $("client").value = remember() || "code";
