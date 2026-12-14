@@ -22,6 +22,8 @@
   .code { font-family: Consolas, monospace; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .res { color: var(--uxp-host-text-color-secondary); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .item.err .res { color: #e06666; }
+  .portrow { display: flex; flex-direction: row; align-items: center; margin-top: 6px; }
+  .portrow sp-textfield { width: 80px; margin: 0 6px; }
   .empty { color: var(--uxp-host-text-color-secondary); padding: 6px 0; }
 </style>
 </head>
@@ -29,8 +31,10 @@
   <div class="card status">
     <div id="dot" class="dot"></div>
     <div>
-      <div id="state" class="title">Đang chờ Claude…</div>
-      <div id="hint" class="sub">Mở Claude đã cài server "photoshop", panel sẽ tự kết nối.</div>
+      <div id="state" class="title">Đang chờ AI client…</div>
+      <div id="hint" class="sub">Mở Claude hoặc Codex đã cài server "photoshop", panel sẽ tự kết nối.</div>
+      <div id="agents"></div>
+      <div class="portrow"><span class="sub">Cổng</span><sp-textfield id="port" type="number" size="s"></sp-textfield><sp-action-button id="btnPort" size="s">Lưu</sp-action-button></div>
     </div>
   </div>
 
@@ -40,17 +44,19 @@
   </div>
 
 <script>
-const PORT = 8765, MAX_LOG = 50;
+const MAX_LOG = 50;
+// UXP cannot write the shared port file: set the port in the CEP panel too (Window > Extensions).
+let PORT = parseInt(localStorage.getItem("port"), 10) || 8765, sock = null;
 const ps = require("photoshop"), uxp = require("uxp");
 const batchPlay = ps.action.batchPlay;
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const $ = (id) => document.getElementById(id);
 
-let connected = false, running = 0;
+let connected = false, running = 0, who = "";  // who: the agent of the latest command
 function setState() {
   $("dot").className = "dot" + (running ? " busy" : connected ? " ok" : "");
-  $("state").textContent = connected ? (running ? "Claude đang thao tác…" : "Đã kết nối Claude") : "Đang chờ Claude…";
-  $("hint").textContent = connected ? "ws://127.0.0.1:" + PORT + " · UXP" : 'Mở Claude đã cài server "photoshop", panel sẽ tự kết nối.';
+  $("state").textContent = connected ? (running ? who + " đang thao tác…" : "Đã kết nối" + (who ? " · lần cuối: " + who : "")) : "Đang chờ AI client…";
+  $("hint").textContent = connected ? "ws://127.0.0.1:" + PORT + " · UXP" : 'Mở Claude hoặc Codex đã cài server "photoshop", panel sẽ tự kết nối.';
 }
 
 function show(out) {
@@ -69,13 +75,31 @@ async function run(code) {
   }
 }
 
+function showAgents(list) {
+  const n = {};
+  list.forEach((a) => { n[a] = (n[a] || 0) + 1; });
+  const parts = Object.keys(n).map((a) => a + (n[a] > 1 ? " ×" + n[a] : ""));
+  $("agents").textContent = parts.length ? "Agent đang kết nối: " + parts.join(" · ") : "";
+}
+$("port").value = String(PORT);
+$("btnPort").addEventListener("click", () => {
+  const p = parseInt($("port").value, 10);
+  if (!(p >= 1024 && p <= 65535)) return;
+  PORT = p; localStorage.setItem("port", String(p));
+  if (sock) sock.close();
+});
+
 function connect() {
   const ws = new WebSocket("ws://127.0.0.1:" + PORT);
   ws.onopen = () => { ws.send(JSON.stringify({ hello: "uxp" })); connected = true; setState(); };
-  ws.onclose = () => { connected = false; setState(); setTimeout(connect, 2000); };
+  ws.onclose = () => { connected = false; showAgents([]); setState(); setTimeout(connect, 2000); };
+  sock = ws;
   ws.onerror = () => {};  // onclose follows and retries
   ws.onmessage = async (ev) => {
-    const m = JSON.parse(ev.data), item = addLog(m.code), t0 = Date.now();
+    const m = JSON.parse(ev.data), t0 = Date.now();
+    if (m.agents) return showAgents(m.agents);
+    who = m.client || "AI";
+    const item = addLog(m.code, who);
     running++; setState();
     const res = await run(m.code);
     running--; setState();
@@ -84,13 +108,13 @@ function connect() {
   };
 }
 
-function addLog(code) {
+function addLog(code, client) {
   const log = $("log"), empty = log.querySelector(".empty");
   if (empty) log.removeChild(empty);
   const item = document.createElement("div");
   item.className = "item run";
   item.innerHTML = '<div class="b"></div><div class="txt"><div class="code"></div><div class="res"></div></div>';
-  item.querySelector(".code").textContent = new Date().toLocaleTimeString() + "  " + code.trim().split("\n")[0];
+  item.querySelector(".code").textContent = client + " · " + new Date().toLocaleTimeString() + "  " + code.trim().split("\n")[0];
   item.querySelector(".res").textContent = "đang chạy…";
   log.insertBefore(item, log.firstChild);
   while (log.children.length > MAX_LOG) log.removeChild(log.lastChild);

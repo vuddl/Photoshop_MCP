@@ -32,6 +32,8 @@
   summary h2 { display: inline; margin: 0; }
   .field { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
   .field label { width: 44px; color: var(--muted); }
+  input { width: 70px; background: rgba(0,0,0,.25); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font: inherit; }
+  #agents { margin-top: 4px; color: var(--fg); font-size: 11px; }
   select { flex: 1; background: rgba(0,0,0,.25); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font: inherit; }
   .center { align-items: center; }
   .center .dot { margin-top: 0; }
@@ -58,8 +60,9 @@
   <section class="card status" aria-live="polite">
     <span id="dot" class="dot" aria-hidden="true"></span>
     <div>
-      <div id="state" class="title">Đang chờ Claude…</div>
-      <div id="hint" class="sub">Mở Claude đã cài server "photoshop", panel sẽ tự kết nối.</div>
+      <div id="state" class="title">Đang chờ AI client…</div>
+      <div id="hint" class="sub">Mở Claude hoặc Codex đã cài server "photoshop", panel sẽ tự kết nối.</div>
+      <div id="agents"></div>
     </div>
   </section>
 
@@ -73,6 +76,12 @@
           <option value="desktop">Claude Desktop</option>
           <option value="codex">Codex</option>
         </select>
+      </div>
+      <div class="field">
+        <label for="port">Cổng</label>
+        <input id="port" type="number" min="1024" max="65535">
+        <button id="btnFree" type="button" title="Tìm cổng chưa bị dùng, bắt đầu từ 8765">Tìm cổng trống</button>
+        <button id="btnPort" type="button">Lưu</button>
       </div>
       <div class="row center">
         <span id="cdot" class="dot" aria-hidden="true"></span>
@@ -93,9 +102,13 @@
   </section>
 
 <script>
-var PORT = 8765, MAX_LOG = 50;
+var DEFAULT_PORT = 8765, MAX_LOG = 50;
 var cep = window.__adobe_cep__;
-var fs = require("fs"), path = require("path"), cp = require("child_process");
+var fs = require("fs"), path = require("path"), cp = require("child_process"), net = require("net"), os = require("os");
+// Shared with every copy of the server (they read it every 2 s).
+var portFile = path.join(os.homedir(), ".photoshop_mcp_port");
+var PORT = DEFAULT_PORT;
+try { PORT = parseInt(fs.readFileSync(portFile, "utf8"), 10) || DEFAULT_PORT; } catch (e) {}
 var $ = function (id) { return document.getElementById(id); };
 
 // Match Photoshop's panel colour (Preferences > Interface > colour theme).
@@ -112,20 +125,30 @@ var uvExe = path.join(process.env.USERPROFILE || "", ".local", "bin", "uv.exe");
 if (!fs.existsSync(uvExe)) uvExe = "uv";
 
 // ---- bridge -------------------------------------------------------------
-var running = 0;
+var running = 0, who = "";  // who: the agent (Claude Code, Codex, ...) of the latest command
 function setState(connected) {
   $("dot").className = "dot" + (connected ? " ok" : "") + (running ? " busy" : "");
-  $("state").textContent = connected ? (running ? "Claude đang thao tác…" : "Đã kết nối Claude") : "Đang chờ Claude…";
-  $("hint").textContent = connected ? "ws://127.0.0.1:" + PORT : 'Mở Claude đã cài server "photoshop", panel sẽ tự kết nối.';
+  $("state").textContent = connected ? (running ? who + " đang thao tác…" : "Đã kết nối" + (who ? " · lần cuối: " + who : "")) : "Đang chờ AI client…";
+  $("hint").textContent = connected ? "ws://127.0.0.1:" + PORT : 'Mở Claude hoặc Codex đã cài server "photoshop", panel sẽ tự kết nối.';
 }
 
-var connected = false;
+var connected = false, sock = null;
+function showAgents(list) {
+  var n = {}, parts = [];
+  list.forEach(function (a) { n[a] = (n[a] || 0) + 1; });
+  for (var a in n) parts.push(a + (n[a] > 1 ? " ×" + n[a] : ""));
+  $("agents").textContent = parts.length ? "Agent đang kết nối: " + parts.join(" · ") : "";
+}
 function connect() {
   var ws = new WebSocket("ws://127.0.0.1:" + PORT);
   ws.onopen = function () { connected = true; setState(true); };
-  ws.onclose = function () { connected = false; setState(false); setTimeout(connect, 2000); };
+  ws.onclose = function () { connected = false; showAgents([]); setState(false); setTimeout(connect, 2000); };
+  sock = ws;
   ws.onmessage = function (ev) {
-    var m = JSON.parse(ev.data), li = addLog(m.code), t0 = Date.now();
+    var m = JSON.parse(ev.data), t0 = Date.now();
+    if (m.agents) return showAgents(m.agents);
+    who = m.client || "AI";
+    var li = addLog(m.code, who);
     running++; setState(true);
     // Wrapped so errors come back as text instead of the generic "EvalScript error."
     var jsx = '(function(){try{return String(eval(' + JSON.stringify(m.code) + '))}catch(e){return "ERROR: "+e+(e.line?" (line "+e.line+")":"")}})()';
@@ -138,7 +161,7 @@ function connect() {
 }
 
 // ---- activity log -------------------------------------------------------
-function addLog(code) {
+function addLog(code, client) {
   var log = $("log"), empty = log.querySelector(".empty");
   if (empty) empty.remove();
   var li = document.createElement("li"), first = code.replace(/^\s+/, "").split("\n")[0];
@@ -146,7 +169,7 @@ function addLog(code) {
   li.innerHTML = '<span class="b"></span><code></code><span class="t"></span><span class="r">đang chạy…</span>';
   li.querySelector("code").textContent = first;
   li.querySelector("code").title = code;
-  li.querySelector(".t").textContent = new Date().toLocaleTimeString();
+  li.querySelector(".t").textContent = client + " · " + new Date().toLocaleTimeString();
   log.insertBefore(li, log.firstChild);
   while (log.children.length > MAX_LOG) log.removeChild(log.lastChild);
   return li;
@@ -157,6 +180,32 @@ function finishLog(li, res, ms) {
   li.querySelector(".r").textContent = (ms / 1000).toFixed(1) + "s · " + res;
   li.querySelector(".r").title = res;
 }
+// ---- port ---------------------------------------------------------------
+$("port").value = PORT;
+function isFree(p, cb) {
+  var srv = net.createServer();
+  srv.once("error", function () { cb(false); });
+  srv.listen(p, "127.0.0.1", function () { srv.close(function () { cb(true); }); });
+}
+$("btnFree").onclick = function () {
+  var p = DEFAULT_PORT;
+  (function next() {
+    if (p > DEFAULT_PORT + 200) return say("Không tìm được cổng trống.", false);
+    isFree(p, function (ok) { if (ok) { $("port").value = p; say("Cổng " + p + " đang trống. Bấm Lưu để dùng.", true); } else { p++; next(); } });
+  })();
+};
+$("btnPort").onclick = function () {
+  var p = parseInt($("port").value, 10);
+  if (!(p >= 1024 && p <= 65535)) return say("Cổng phải trong khoảng 1024–65535.", false);
+  try {
+    if (p === DEFAULT_PORT) { if (fs.existsSync(portFile)) fs.unlinkSync(portFile); }
+    else fs.writeFileSync(portFile, String(p));
+  } catch (e) { return say("Không lưu được cổng: " + e.message, false); }
+  PORT = p;
+  if (sock) sock.close();  // reconnects on the new port; servers move within ~2 s
+  say("Đã đổi sang cổng " + p + ". Các agent đang chạy sẽ tự chuyển theo.", true);
+};
+
 $("btnClear").onclick = function () { $("log").innerHTML = '<li class="empty">Chưa có lệnh nào.</li>'; };
 
 // ---- per-client setup -----------------------------------------------------
